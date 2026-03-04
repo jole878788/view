@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>自动驾驶 JSON 数据可视化</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            height: 100vh;
+            background-color: #1e1e1e;
+            color: #d4d4d4;
+        }
+        #left-panel {
+            flex: 1;
+            position: relative;
+            display: flex;
+            flex-direction: column;
+        }
+        #toolbar {
+            padding: 10px 20px;
+            background-color: #2d2d2d;
+            border-bottom: 1px solid #3c3c3c;
+            display: flex;
+            align-items: center;
+            gap: 15px;
+        }
+        input[type="file"] {
+            color: #d4d4d4;
+        }
+        #canvas-container {
+            flex: 1;
+            overflow: hidden;
+            position: relative;
+            background-color: #121212;
+        }
+        canvas {
+            display: block;
+            cursor: grab; /* 增加提示可拖拽的鼠标样式 */
+        }
+        canvas:active {
+            cursor: grabbing; /* 拖拽时的鼠标样式 */
+        }
+        #right-panel {
+            width: 350px;
+            background-color: #252526;
+            border-left: 1px solid #3c3c3c;
+            padding: 20px;
+            overflow-y: auto;
+            box-sizing: border-box;
+        }
+        h2, h3 {
+            margin-top: 0;
+            color: #569cd6;
+            font-size: 16px;
+            border-bottom: 1px solid #3c3c3c;
+            padding-bottom: 5px;
+        }
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 8px;
+            font-size: 13px;
+        }
+        .info-label {
+            color: #9cdcfe;
+        }
+        .info-value {
+            color: #ce9178;
+            font-weight: bold;
+        }
+        #legend {
+            margin-top: 20px;
+            font-size: 13px;
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            margin-bottom: 5px;
+        }
+        .color-box {
+            width: 15px;
+            height: 15px;
+            margin-right: 10px;
+            border-radius: 3px;
+        }
+        button {
+            background-color: #3c3c3c;
+            color: #d4d4d4;
+            border: 1px solid #555;
+            padding: 5px 10px;
+            cursor: pointer;
+            border-radius: 3px;
+        }
+        button:hover {
+            background-color: #555;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="left-panel">
+        <div id="toolbar">
+            <label for="fileInput" style="font-weight: bold;">加载数据:</label>
+            <input type="file" id="fileInput" accept=".txt,.json">
+            <button id="resetViewBtn">复位视角</button>
+            <span id="statusText" style="color: #4caf50; font-size: 14px;">请选择文件...</span>
+            <div style="margin-left:auto; font-size:13px;">提示: 鼠标滚轮缩放，按住左键拖拽平移</div>
+        </div>
+        <div id="canvas-container">
+            <canvas id="viewCanvas"></canvas>
+        </div>
+    </div>
+
+    <div id="right-panel">
+        <h2>系统运行信息</h2>
+        <div id="panel-system">等待数据...</div>
+        
+        <h3 style="margin-top: 20px;">自车状态 (Ego State)</h3>
+        <div id="panel-ego">等待数据...</div>
+        
+        <h3 style="margin-top: 20px;">目标障碍物 (Target Obstacle)</h3>
+        <div id="panel-obs">等待数据...</div>
+
+        <div id="legend">
+            <h3>图例</h3>
+            <div class="legend-item"><div class="color-box" style="background-color: #569cd6;"></div> 自车 (蓝色)</div>
+            <div class="legend-item"><div class="color-box" style="background-color: #f44336;"></div> 障碍物 (红色)</div>
+            <div class="legend-item"><div class="color-box" style="background-color: #ff9800;"></div> 障碍物预测轨迹</div>
+            <div class="legend-item"><div class="color-box" style="background-color: #4caf50;"></div> 本车道参考线</div>
+            <div class="legend-item"><div class="color-box" style="background-color: #cddc39;"></div> 左侧超车道参考线</div>
+            <div class="legend-item"><div class="color-box" style="background-color: #00bcd4;"></div> 全局规划路径</div>
+        </div>
+    </div>
+
+    <script>
+        const fileInput = document.getElementById('fileInput');
+        const statusText = document.getElementById('statusText');
+        const canvas = document.getElementById('viewCanvas');
+        const ctx = canvas.getContext('2d');
+        const container = document.getElementById('canvas-container');
+        const resetViewBtn = document.getElementById('resetViewBtn');
+
+        let currentData = null;
+        let scale = 15; // 缩放比例 (像素/米)
+        
+        // --- 新增拖拽状态变量 ---
+        let offsetX = 0;
+        let offsetY = 0;
+        let isDragging = false;
+        let dragStartX = 0;
+        let dragStartY = 0;
+
+        // 调整Canvas大小以适应容器
+        function resizeCanvas() {
+            canvas.width = container.clientWidth;
+            canvas.height = container.clientHeight;
+            if (currentData) render();
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // 鼠标滚轮缩放
+        canvas.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            scale += e.deltaY > 0 ? -1 : 1;
+            if (scale < 1) scale = 1;
+            if (scale > 100) scale = 100;
+            if (currentData) render();
+        });
+
+        // --- 新增：鼠标拖拽平移事件 ---
+        canvas.addEventListener('mousedown', (e) => {
+            isDragging = true;
+            dragStartX = e.clientX - offsetX;
+            dragStartY = e.clientY - offsetY;
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            if (isDragging) {
+                offsetX = e.clientX - dragStartX;
+                offsetY = e.clientY - dragStartY;
+                if (currentData) render();
+            }
+        });
+
+        canvas.addEventListener('mouseup', () => {
+            isDragging = false;
+        });
+
+        canvas.addEventListener('mouseleave', () => {
+            isDragging = false; // 鼠标移出画布区域时停止拖拽
+        });
+
+        // 视角复位按钮
+        resetViewBtn.addEventListener('click', () => {
+            offsetX = 0;
+            offsetY = 0;
+            scale = 15;
+            if (currentData) render();
+        });
+
+        // 监听文件上传
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (evt) => {
+                try {
+                    currentData = JSON.parse(evt.target.result);
+                    statusText.innerText = "加载成功！时间戳: " + currentData.DateTime;
+                    
+                    // 加载新文件时自动居中复位
+                    offsetX = 0;
+                    offsetY = 0;
+                    
+                    updatePanel();
+                    render();
+                } catch (err) {
+                    statusText.innerText = "JSON解析失败，请检查文件格式。";
+                    statusText.style.color = "#f44336";
+                    console.error(err);
+                }
+            };
+            reader.readAsText(file);
+        });
+
+        // 更新右侧信息面板
+        function updatePanel() {
+            if (!currentData) return;
+            const lp = currentData.Local_Planning_Info || {};
+            const gp = currentData.Global_Planning_Info || {};
+            
+            // 系统信息
+            document.getElementById('panel-system').innerHTML = `
+                <div class="info-row"><span class="info-label">时间戳</span><span class="info-value">${lp.Controller_Time || '-'}</span></div>
+                <div class="info-row"><span class="info-label">状态机</span><span class="info-value">${gp.State_Machine || '-'}</span></div>
+                <div class="info-row"><span class="info-label">局部规划状态</span><span class="info-value">${gp.Local_Programming_State_Machine || '-'}</span></div>
+            `;
+
+            // 自车状态
+            document.getElementById('panel-ego').innerHTML = `
+                <div class="info-row"><span class="info-label">实际速度 (km/h)</span><span class="info-value">${gp.Actual_Speed ? gp.Actual_Speed.toFixed(2) : '-'}</span></div>
+                <div class="info-row"><span class="info-label">期望速度 (km/h)</span><span class="info-value">${gp.Expected_Speed ? gp.Expected_Speed.toFixed(2) : '-'}</span></div>
+                <div class="info-row"><span class="info-label">实际加速度 (m/s²)</span><span class="info-value">${lp.A_Actual ? lp.A_Actual.toFixed(2) : '-'}</span></div>
+                <div class="info-row"><span class="info-label">方向盘转角 (度)</span><span class="info-value">${lp.Angle_Actual ? lp.Angle_Actual.toFixed(2) : '-'}</span></div>
+                <div class="info-row"><span class="info-label">坐标 (X, Y)</span><span class="info-value">${lp.EGO_POSX ? lp.EGO_POSX.toFixed(2) : '-'}, ${lp.EGO_POSY ? lp.EGO_POSY.toFixed(2) : '-'}</span></div>
+                <div class="info-row"><span class="info-label">航向角 (rad)</span><span class="info-value">${lp.EGO_HEADING ? lp.EGO_HEADING.toFixed(3) : '-'}</span></div>
+            `;
+
+            // 障碍物状态
+            document.getElementById('panel-obs').innerHTML = `
+                <div class="info-row"><span class="info-label">目标ID</span><span class="info-value">${gp.obs_id || '无'}</span></div>
+                <div class="info-row"><span class="info-label">类型</span><span class="info-value">${gp.obs_type || '-'}</span></div>
+                <div class="info-row"><span class="info-label">相对距离 (m)</span><span class="info-value">${gp.obs_rel_pos || '-'}</span></div>
+                <div class="info-row"><span class="info-label">相对速度 (m/s)</span><span class="info-value">${gp.obs_rel_v || '-'}</span></div>
+                <div class="info-row"><span class="info-label">障碍物速度 (km/h)</span><span class="info-value">${gp.obs_v_kmh || '-'}</span></div>
+            `;
+        }
+
+        // --- 更新：在坐标转换中加入拖拽偏移量 (offsetX, offsetY) ---
+        function w2c(x, y, egoX, egoY) {
+            return {
+                cx: canvas.width / 2 + (x - egoX) * scale + offsetX,
+                cy: canvas.height / 2 - (y - egoY) * scale + offsetY // Y轴向下，因此减去
+            };
+        }
+
+        // 主渲染函数
+        function render() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (!currentData || !currentData.Local_Planning_Info) return;
+
+            const lp = currentData.Local_Planning_Info;
+            const egoX = lp.EGO_POSX;
+            const egoY = lp.EGO_POSY;
+
+            // 1. 绘制全局路径、车道线参考点
+            const grp = currentData.Global_Reference_Path;
+            if (grp) {
+                // 主车道参考线
+                drawPath(grp.MainLaneMapPoint, egoX, egoY, '#4caf50', 2);
+                // 超车道参考线
+                drawPath(grp.PassingLaneMapPoint, egoX, egoY, '#cddc39', 2);
+                // 全局规划路径点
+                drawPath(grp.Global_Path_Spot, egoX, egoY, '#00bcd4', 3);
+            }
+
+            // 2. 绘制障碍物及其预测轨迹
+            const obsData = currentData.Obstacle;
+            if (obsData && obsData.Obstacle_Info) {
+                obsData.Obstacle_Info.forEach(obs => {
+                    // 绘制预测轨迹点
+                    if (obs.Obstacle_Spot) {
+                        drawSpots(obs.Obstacle_Spot, egoX, egoY, '#ff9800');
+                    }
+                    // 绘制障碍物包围盒
+                    drawVehicle(obs.X_Pos, obs.Y_Pos, obs.Obstacle_Heading, obs.Obstacle_W, obs.Obstacle_L, '#f44336', egoX, egoY, obs.Obstacle_ID);
+                });
+            }
+
+            // 3. 绘制自车 (EGO)
+            drawVehicle(egoX, egoY, lp.EGO_HEADING, lp.EGO_WIDTH, lp.EGO_LENGTH, '#569cd6', egoX, egoY, 'EGO');
+        }
+
+        // 绘制路径线条
+        function drawPath(points, egoX, egoY, color, width) {
+            if (!points || points.length === 0) return;
+            ctx.beginPath();
+            ctx.strokeStyle = color;
+            ctx.lineWidth = width;
+            
+            points.forEach((p, index) => {
+                const {cx, cy} = w2c(p.X_Pos, p.Y_Pos, egoX, egoY);
+                if (index === 0) ctx.moveTo(cx, cy);
+                else ctx.lineTo(cx, cy);
+            });
+            ctx.stroke();
+        }
+
+        // 绘制散点（预测轨迹）
+        function drawSpots(spots, egoX, egoY, color) {
+            ctx.fillStyle = color;
+            spots.forEach(p => {
+                const {cx, cy} = w2c(p.Spot_X, p.Spot_Y, egoX, egoY);
+                ctx.beginPath();
+                ctx.arc(cx, cy, 2, 0, 2 * Math.PI);
+                ctx.fill();
+            });
+        }
+
+        // 绘制带朝向的车辆/障碍物
+        function drawVehicle(x, y, heading, w, l, color, egoX, egoY, label) {
+            const {cx, cy} = w2c(x, y, egoX, egoY);
+            
+            ctx.save();
+            ctx.translate(cx, cy);
+            // ENU坐标系逆时针为正，Canvas顺时针为正，因此取负
+            ctx.rotate(-heading);
+            
+            // 绘制主体矩形 (以中心点为原点)
+            ctx.fillStyle = color;
+            ctx.fillRect(-(l/2)*scale, -(w/2)*scale, l*scale, w*scale);
+            
+            // 绘制车头白色标识区以指示方向 (前方)
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+            ctx.fillRect((l/2 - 0.5)*scale, -(w/2)*scale, 0.5*scale, w*scale);
+
+            ctx.restore();
+
+            // 绘制ID标签
+            if(label) {
+                ctx.fillStyle = 'white';
+                ctx.font = '12px Arial';
+                ctx.fillText(label, cx + 10, cy - 10);
+            }
+        }
+    </script>
+</body>
+</html>
