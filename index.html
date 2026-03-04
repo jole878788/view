@@ -28,8 +28,23 @@
             gap: 15px;
             z-index: 10;
         }
+        /* 隐藏原生上传按钮，使用自定义按钮 */
         input[type="file"] {
+            display: none;
+        }
+        .custom-file-upload {
+            background-color: #3c3c3c;
             color: #d4d4d4;
+            border: 1px solid #555;
+            padding: 5px 15px;
+            cursor: pointer;
+            border-radius: 3px;
+            font-weight: bold;
+            font-size: 13px;
+            display: inline-block;
+        }
+        .custom-file-upload:hover {
+            background-color: #555;
         }
         #canvas-container {
             flex: 1;
@@ -44,7 +59,6 @@
         canvas:active {
             cursor: grabbing;
         }
-        /* 新增：播放控制栏样式 */
         #playback-controls {
             position: absolute;
             bottom: 20px;
@@ -115,7 +129,7 @@
             margin-right: 10px;
             border-radius: 3px;
         }
-        button {
+        button.tool-btn {
             background-color: #3c3c3c;
             color: #d4d4d4;
             border: 1px solid #555;
@@ -124,13 +138,17 @@
             border-radius: 3px;
             font-weight: bold;
         }
-        button:hover {
+        button.tool-btn:hover {
             background-color: #555;
         }
         #playPauseBtn {
             background-color: #007acc;
             color: white;
             border: none;
+            padding: 5px 15px;
+            cursor: pointer;
+            border-radius: 3px;
+            font-weight: bold;
         }
         #playPauseBtn:hover {
             background-color: #005f9e;
@@ -141,10 +159,12 @@
 
     <div id="left-panel">
         <div id="toolbar">
-            <label for="fileInput" style="font-weight: bold;">Load Data:</label>
+            <span style="font-weight: bold;">Load Data:</span>
+            <label for="fileInput" class="custom-file-upload">Choose File</label>
             <input type="file" id="fileInput" accept=".txt,.json">
-            <button id="resetViewBtn">Reset View</button>
-            <span id="statusText" style="color: #4caf50; font-size: 14px;">Please select a file...</span>
+            
+            <button id="resetViewBtn" class="tool-btn">Reset View</button>
+            <span id="statusText" style="color: #ff9800; font-size: 14px;">Attempting to auto-load...</span>
             <div style="margin-left:auto; font-size:13px;">Tip: Scroll to zoom, hold left click to pan</div>
         </div>
         <div id="canvas-container">
@@ -187,13 +207,12 @@
         const container = document.getElementById('canvas-container');
         const resetViewBtn = document.getElementById('resetViewBtn');
         
-        // 播放控制相关的DOM元素
         const playPauseBtn = document.getElementById('playPauseBtn');
         const timeSlider = document.getElementById('timeSlider');
         const timeDisplay = document.getElementById('timeDisplay');
 
-        let currentData = []; // 现在是一个数组
-        let currentFrameIndex = 0; // 当前播放的帧索引
+        let currentData = [];
+        let currentFrameIndex = 0;
         let isPlaying = false;
         let playbackInterval = null;
 
@@ -203,6 +222,25 @@
         let isDragging = false;
         let dragStartX = 0;
         let dragStartY = 0;
+
+        // 页面加载完毕后尝试自动读取 json
+        window.onload = () => {
+            fetch('./output_data.json')
+                .then(response => {
+                    if (!response.ok) {
+                        throw new Error('Network response was not ok');
+                    }
+                    return response.json();
+                })
+                .then(data => {
+                    processLoadedData(data, "Auto-loaded successfully!");
+                })
+                .catch(error => {
+                    console.log('Auto-load skipped/failed. Waiting for manual upload.', error);
+                    statusText.style.color = '#4caf50';
+                    statusText.innerText = 'Ready. Please choose a file.';
+                });
+        };
 
         function resizeCanvas() {
             canvas.width = container.clientWidth;
@@ -244,7 +282,6 @@
             if (currentData.length > 0) render();
         });
 
-        // --- 新增：播放控制逻辑 ---
         function togglePlay() {
             if (currentData.length === 0) return;
             
@@ -253,19 +290,17 @@
                 playPauseBtn.innerText = "Play";
                 isPlaying = false;
             } else {
-                // 如果已经到了最后一帧，从头开始播
                 if (currentFrameIndex >= currentData.length - 1) {
                     currentFrameIndex = 0;
                 }
                 playPauseBtn.innerText = "Pause";
                 isPlaying = true;
-                // 设置定时器，每 100ms 播放一帧 (10 FPS)
                 playbackInterval = setInterval(() => {
                     if (currentFrameIndex < currentData.length - 1) {
                         currentFrameIndex++;
                         updateFrameDisplay();
                     } else {
-                        togglePlay(); // 播完自动暂停
+                        togglePlay(); 
                     }
                 }, 100);
             }
@@ -275,7 +310,7 @@
 
         timeSlider.addEventListener('input', (e) => {
             currentFrameIndex = parseInt(e.target.value);
-            if (isPlaying) togglePlay(); // 拖动进度条时自动暂停
+            if (isPlaying) togglePlay(); 
             updateFrameDisplay();
         });
 
@@ -289,37 +324,37 @@
             render();
         }
 
-        // --- 文件读取逻辑更新 ---
+        // 统一处理数据的函数
+        function processLoadedData(parsedData, successMessage) {
+            if (Array.isArray(parsedData)) {
+                currentData = parsedData;
+            } else {
+                currentData = [parsedData];
+            }
+
+            statusText.style.color = '#4caf50';
+            statusText.innerText = `${successMessage} Total ${currentData.length} frames.`;
+            
+            currentFrameIndex = 0;
+            offsetX = 0;
+            offsetY = 0;
+            timeSlider.max = currentData.length - 1;
+            
+            updateFrameDisplay();
+        }
+
+        // 手动上传文件
         fileInput.addEventListener('change', (e) => {
             const file = e.target.files[0];
             if (!file) return;
 
-            // 停止当前播放
             if (isPlaying) togglePlay();
 
             const reader = new FileReader();
             reader.onload = (evt) => {
                 try {
                     const parsedData = JSON.parse(evt.target.result);
-                    
-                    // 兼容处理：如果是单帧(对象)，强行套一层数组；如果是数组，直接用
-                    if (Array.isArray(parsedData)) {
-                        currentData = parsedData;
-                    } else {
-                        currentData = [parsedData];
-                    }
-
-                    statusText.innerText = `Loaded successfully! Total ${currentData.length} frames.`;
-                    
-                    // 重置状态
-                    currentFrameIndex = 0;
-                    offsetX = 0;
-                    offsetY = 0;
-                    
-                    // 更新进度条最大值
-                    timeSlider.max = currentData.length - 1;
-                    
-                    updateFrameDisplay();
+                    processLoadedData(parsedData, `File "${file.name}" loaded!`);
                 } catch (err) {
                     statusText.innerText = "JSON parsing failed, check format.";
                     statusText.style.color = "#f44336";
@@ -329,7 +364,6 @@
             reader.readAsText(file);
         });
 
-        // 更新右侧信息面板 (读取 currentData[currentFrameIndex])
         function updatePanel() {
             if (currentData.length === 0) return;
             const frame = currentData[currentFrameIndex];
@@ -367,7 +401,6 @@
             };
         }
 
-        // 渲染当前帧 (读取 currentData[currentFrameIndex])
         function render() {
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             if (currentData.length === 0) return;
